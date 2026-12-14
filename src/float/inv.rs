@@ -11,7 +11,7 @@ impl F32 {
     #[doc(alias = "recip")]
     pub fn inv(self) -> Self {
         if self.0.is_nan() {
-            return Self(f32::NAN);
+            return Self::NAN;
         }
 
         let bits = self.0.to_bits();
@@ -19,13 +19,13 @@ impl F32 {
         let mag = bits & 0x7fff_ffff;
 
         if mag == 0 {
-            return Self(f32::from_bits(sign | 0x7f80_0000));
+            return Self::from_bits(sign | 0x7f80_0000);
         }
 
         // Perform the bit manipulation on the magnitude so negative inputs work identically
         // to positive inputs (preserving sign), and large magnitudes / ±inf map to ±0.0.
-        let inv_mag = 0x7f00_0000_u32.checked_sub(mag).unwrap_or(0);
-        Self(f32::from_bits(sign | inv_mag))
+        let inv_mag = 0x7f00_0000_u32.saturating_sub(mag);
+        Self::from_bits(sign | inv_mag)
     }
 }
 
@@ -45,7 +45,7 @@ pub(crate) mod tests {
 
             let expected = 1.0 / (x as f32);
             let allowed_delta = (x as f32) * MAX_ERROR;
-            let actual_delta = (pos.0 - expected).abs();
+            let actual_delta = (pos - expected).abs().0;
 
             assert!(
                 actual_delta <= allowed_delta,
