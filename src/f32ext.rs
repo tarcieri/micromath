@@ -15,7 +15,8 @@ pub trait F32Ext: Sized {
     /// Approximates `asin(x)` in radians in the range `[-pi/2, pi/2]`.
     fn asin(self) -> f32;
 
-    /// Approximates `atan(x)` in radians with a maximum error of `0.002`.
+    /// Approximates `atan(x)` in radians with a maximum error of `0.003`
+    /// (`0.1620` degrees).
     fn atan(self) -> f32;
 
     /// Approximates `atan(x)` normalized to the `[−1,1]` range with a maximum
@@ -23,7 +24,7 @@ pub trait F32Ext: Sized {
     fn atan_norm(self) -> f32;
 
     /// Approximates the four quadrant arctangent `atan2(x)` in radians, with
-    /// a maximum error of `0.002`.
+    /// a maximum error of `0.003` (`0.1620` degrees).
     fn atan2(self, other: f32) -> f32;
 
     /// Approximates the four quadrant arctangent.
