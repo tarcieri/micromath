@@ -9,11 +9,16 @@ impl F32 {
     ///
     /// Returns [`Self::NAN`] if `self` is a negative number.
     pub fn sqrt(self) -> Self {
-        if self >= Self::ZERO {
-            Self::from_bits((self.to_bits() + 0x3f80_0000) >> 1)
-        } else {
-            Self::NAN
+        if self.0 == 0.0 {
+            return self;
         }
+        if self.0 < 0.0 || self.0.is_nan() {
+            return Self::NAN;
+        }
+        if self.0.is_infinite() {
+            return self;
+        }
+        Self::from_bits((self.to_bits() + 0x3f80_0000) >> 1)
     }
 }
 
@@ -52,7 +57,7 @@ pub(crate) mod tests {
         for &(x, expected) in TEST_VECTORS {
             let sqrt_x = F32(x).sqrt();
             let allowed_delta = x * MAX_ERROR;
-            let actual_delta = sqrt_x - expected;
+            let actual_delta = (sqrt_x - expected).abs();
 
             assert!(
                 actual_delta <= allowed_delta,
@@ -67,5 +72,20 @@ pub(crate) mod tests {
     #[test]
     fn negative_is_nan() {
         assert!(F32(-1.0).sqrt().is_nan());
+        assert!(F32(f32::NEG_INFINITY).sqrt().is_nan());
+        assert!(F32::NAN.sqrt().is_nan());
+    }
+
+    #[test]
+    fn special_values() {
+        let pos0 = F32(0.0).sqrt();
+        assert_eq!(pos0, F32(0.0));
+        assert!(pos0.is_sign_positive());
+
+        let neg0 = F32(-0.0).sqrt();
+        assert_eq!(neg0, F32(-0.0));
+        assert!(neg0.is_sign_negative());
+
+        assert_eq!(F32(f32::INFINITY).sqrt(), F32(f32::INFINITY));
     }
 }
