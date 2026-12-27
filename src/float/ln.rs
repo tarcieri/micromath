@@ -1,88 +1,77 @@
 //! Natural log (ln) approximation for a single-precision float.
 //!
-//! Method described at: <https://stackoverflow.com/a/44232045/>
-//!
-//! Modified to not be restricted to int range and only values of x above 1.0.
-//! Also got rid of most of the slow conversions. Handles all inputs: NaN for negative numbers,
-//! -inf for zero.
+//! Uses IEEE-754 bit extraction to decompose `x = 2^e * m` with `m` centered in
+//! `[sqrt(2)/2, sqrt(2))`, then evaluates `ln(1 + f) = f + f^2 * Q(f)` for
+//! `f = m - 1` using an Estrin-paired minimax polynomial. Handles all inputs:
+//! `NaN` for negative numbers and `NaN`, `-inf` for `±0.0`, `+inf` for `+inf`,
+//! and full subnormal support without floating-point divisions.
 
-use super::{EXPONENT_MASK, F32};
+use super::{F32, MANTISSA_BITS, MANTISSA_MASK};
 use core::f32::consts::LN_2;
 
-/// 2^24, enough to lift any subnormal into the normal range.
-const SUBNORMAL_SCALE: f32 = 16_777_216.0;
+/// Bit pattern of the smallest positive normal `f32` (`2^-126`).
+const MIN_POSITIVE_BITS: u32 = 0x0080_0000;
 
-/// Base 2 exponent of [`SUBNORMAL_SCALE`].
-const SUBNORMAL_SCALE_EXPONENT: i32 = 24;
+/// Width of the positive normal finite `f32` bit range (`0x7f80_0000 - 0x0080_0000`).
+const NORMAL_POSITIVE_SPAN: u32 = 0x7f00_0000;
+
+/// Bit pattern of `sqrt(2) / 2`, used to center the reduced mantissa in `[sqrt(2)/2, sqrt(2))`.
+const SQRT_HALF_BITS: u32 = 0x3f35_04f3;
+
+/// Exponent bias for positive subnormals: a subnormal equals `bits * 2^-149`.
+const SUBNORMAL_EXPONENT_BIAS: i32 = -149;
+
+// Degree-7 minimax polynomial `Q(f)` approximating `(ln(1 + f) - f) / f^2`
+// on `[sqrt(2)/2 - 1, sqrt(2) - 1]`.
+const C2: f32 = -0.499_999_9;
+const C3: f32 = 0.333_339_5;
+const C4: f32 = -0.250_017_55;
+const C5: f32 = 0.199_620_72;
+const C6: f32 = -0.165_705_08;
+const C7: f32 = 0.149_179_73;
+const C8: f32 = -0.143_075_24;
+const C9: f32 = 0.087_348_5;
 
 impl F32 {
     /// Approximates the natural logarithm of the number.
-    // Note: excessive precision ignored because it hides the origin of the numbers used for the
-    // ln(1.0->2.0) polynomial
-    #[allow(clippy::excessive_precision)]
+    #[inline]
     pub fn ln(self) -> Self {
-        // Negative numbers and NaN
-        if self.is_nan() || self < Self::ZERO {
-            return Self::NAN;
+        let mut bits = self.to_bits();
+        let mut exp_adjust = 0_i32;
+
+        // Partition all 2^32 IEEE-754 bit patterns with one unsigned range check:
+        // positive normal finite values fall straight through without taking the branch.
+        if bits.wrapping_sub(MIN_POSITIVE_BITS) >= NORMAL_POSITIVE_SPAN {
+            if self.0 <= 0.0 {
+                return if self.0 == 0.0 {
+                    Self::NEG_INFINITY
+                } else {
+                    Self::NAN
+                };
+            }
+            if !self.0.is_finite() {
+                return self;
+            }
+            // A positive subnormal is its integer significand times 2^-149.
+            bits = (bits as f32).to_bits();
+            exp_adjust = SUBNORMAL_EXPONENT_BIAS;
         }
 
-        // Matches both +0.0 and -0.0
-        if self == Self::ZERO {
-            return Self::NEG_INFINITY;
-        }
+        // Decompose `x = 2^e * m` with `m` in `[sqrt(2)/2, sqrt(2))` using integer arithmetic.
+        let tmp = bits.wrapping_sub(SQRT_HALF_BITS);
+        let e = ((tmp as i32) >> MANTISSA_BITS) + exp_adjust;
+        let m = f32::from_bits((tmp & MANTISSA_MASK).wrapping_add(SQRT_HALF_BITS));
 
-        if self == Self::INFINITY {
-            return Self::INFINITY;
-        }
+        let f = m - 1.0;
+        let f2 = f * f;
+        let f4 = f2 * f2;
 
-        // x may essentially be 1.0 but, as clippy notes, these kinds of
-        // floating point comparisons can fail when the bit pattern is not the sames
-        if (self - Self::ONE).abs() < f32::EPSILON {
-            return Self::ZERO;
-        }
+        // Evaluate `Q(f)` via Estrin pairing to shorten the dependency chain.
+        let q_lo = (C2 + C3 * f) + f2 * (C4 + C5 * f);
+        let q_hi = (C6 + C7 * f) + f2 * (C8 + C9 * f);
+        let q = q_lo + f4 * q_hi;
 
-        let x_less_than_1 = self < 1.0;
-
-        // For x < 1 we compute ln(1/x) and negate it. This is a true division: the fast `inv`
-        // approximation is too imprecise here.
-        //
-        // `1/x` overflows below 2^-128, so lift subnormals by 2^24 first (exact for subnormals)
-        // and fold that back into the exponent: ln(1/x) = ln(1/(x * 2^24)) + 24 * ln(2).
-        let (x_working, scale_exponent) = if !x_less_than_1 {
-            (self, 0)
-        } else if self < Self::MIN_POSITIVE {
-            (
-                Self::ONE / (self * SUBNORMAL_SCALE),
-                SUBNORMAL_SCALE_EXPONENT,
-            )
-        } else {
-            (Self::ONE / self, 0)
-        };
-
-        // according to the SO post ln(x) = ln((2^n)*y)= ln(2^n) + ln(y) = ln(2) * n + ln(y)
-        // get exponent value
-        let base2_exponent = (x_working.extract_exponent_value() + scale_exponent) as u32;
-        let divisor = f32::from_bits(x_working.to_bits() & EXPONENT_MASK);
-
-        // supposedly normalizing between 1.0 and 2.0
-        let x_working = x_working / divisor;
-
-        // approximate polynomial generated from maple in the post using Remez Algorithm:
-        // https://en.wikipedia.org/wiki/Remez_algorithm
-        let ln_1to2_polynomial = -1.741_793_9
-            + (2.821_202_6
-                + (-1.469_956_8 + (0.447_179_55 - 0.056_570_851 * x_working) * x_working)
-                    * x_working)
-                * x_working;
-
-        // ln(2) * n + ln(y)
-        let result = (base2_exponent as f32) * LN_2 + ln_1to2_polynomial;
-
-        if x_less_than_1 {
-            -result
-        } else {
-            result
-        }
+        Self((e as f32) * LN_2 + (f + f2 * q))
     }
 }
 
@@ -138,15 +127,33 @@ mod tests {
         (1e+19, 43.749115),
     ];
 
+    fn ulp_distance(a: f32, b: f32) -> u32 {
+        let ab = a.to_bits();
+        let bb = b.to_bits();
+        if ab == bb {
+            0
+        } else if a.is_sign_positive() == b.is_sign_positive() {
+            ab.abs_diff(bb)
+        } else {
+            (ab & 0x7fff_ffff) + (bb & 0x7fff_ffff)
+        }
+    }
+
     #[test]
     fn special_values() {
         assert!(F32(-1.0).ln().is_nan());
         assert!(F32(-1e-40).ln().is_nan());
+        assert!(F32::from_bits(0x8000_0001).ln().is_nan());
+        assert!(F32(-f32::MIN_POSITIVE).ln().is_nan());
+        assert!(F32(-f32::MAX).ln().is_nan());
         assert!(F32(f32::NEG_INFINITY).ln().is_nan());
         assert!(F32::NAN.ln().is_nan());
+        assert!(F32::from_bits(0xffc0_0000).ln().is_nan());
+        assert!(F32::from_bits(0x7f80_0001).ln().is_nan());
         assert_eq!(F32(0.0).ln(), F32::NEG_INFINITY);
         assert_eq!(F32(-0.0).ln(), F32::NEG_INFINITY);
         assert_eq!(F32::INFINITY.ln(), F32::INFINITY);
+        assert_eq!(F32::ONE.ln().to_bits(), 0);
     }
 
     #[test]
@@ -173,6 +180,105 @@ mod tests {
                 ln_x,
                 expected
             );
+        }
+    }
+
+    #[test]
+    fn near_one_and_range_boundaries() {
+        let bit_patterns = [
+            // Around 1.0 (including 1.0 - eps/2 and 1.0 + eps)
+            0x3f7f_fffe_u32,
+            0x3f7f_ffff,
+            0x3f80_0000,
+            0x3f80_0001,
+            0x3f80_0002,
+            // Around sqrt(2)/2 wrap boundary
+            0x3f35_04f1,
+            0x3f35_04f2,
+            0x3f35_04f3,
+            0x3f35_04f4,
+            0x3f35_04f5,
+            // Around sqrt(2) wrap boundary
+            0x3fb5_04f1,
+            0x3fb5_04f2,
+            0x3fb5_04f3,
+            0x3fb5_04f4,
+            0x3fb5_04f5,
+            // Subnormal/normal boundary and f32::MAX
+            0x0000_0001,
+            0x0000_0002,
+            0x007f_fffe,
+            0x007f_ffff,
+            0x0080_0000,
+            0x0080_0001,
+            0x7f7f_fffe,
+            0x7f7f_ffff,
+        ];
+        for &bits in &bit_patterns {
+            let x = f32::from_bits(bits);
+            let actual = F32(x).ln().0;
+            let reference = f64::from(x).ln() as f32;
+            let ulp = ulp_distance(actual, reference);
+            assert!(
+                ulp <= 1,
+                "ulp {} > 1 for bits {:#010x} ({:e}): actual {} vs ref {}",
+                ulp,
+                bits,
+                x,
+                actual,
+                reference
+            );
+        }
+    }
+
+    #[test]
+    fn powers_of_two_and_exponent_sweep() {
+        for k in -149..=127_i32 {
+            let bits = if k < -126 {
+                1_u32 << (k + 149)
+            } else {
+                ((k + 127) as u32) << 23
+            };
+            let x = f32::from_bits(bits);
+            let actual = F32(x).ln().0;
+            let reference = f64::from(x).ln() as f32;
+            let ulp = ulp_distance(actual, reference);
+            assert!(
+                ulp <= 1,
+                "ulp {} > 1 for 2^{}: actual {} vs ref {}",
+                ulp,
+                k,
+                actual,
+                reference
+            );
+        }
+
+        let fracs = [
+            0x0000_0001_u32,
+            0x0012_3456,
+            0x0035_04f2,
+            0x0035_04f3,
+            0x0040_0000,
+            0x006a_a09e,
+            0x007f_ffff,
+        ];
+        for exp in 0..255_u32 {
+            for &frac in &fracs {
+                let x = f32::from_bits((exp << 23) | frac);
+                let actual = F32(x).ln().0;
+                let reference = f64::from(x).ln() as f32;
+                let ulp = ulp_distance(actual, reference);
+                assert!(
+                    ulp <= 1,
+                    "ulp {} > 1 for exp={} frac={:#08x} ({:e}): actual {} vs ref {}",
+                    ulp,
+                    exp,
+                    frac,
+                    x,
+                    actual,
+                    reference
+                );
+            }
         }
     }
 
