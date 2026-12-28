@@ -14,6 +14,16 @@ impl F32 {
             return self;
         }
 
+        // infinities have no fractional part, as in core
+        if exponent > EXPONENT_BIAS as i32 {
+            return Self::NAN;
+        }
+
+        // no fraction bits are left at 2^23 and above
+        if exponent >= MANTISSA_BITS as i32 {
+            return Self::ZERO.copysign(self);
+        }
+
         // find the part of the fraction that would be left over
         let fractional_part = x_bits.overflowing_shl(exponent as u32).0 & MANTISSA_MASK;
 
@@ -56,5 +66,14 @@ mod tests {
 
         assert_eq!(F32(-100_000_000.13425345345).fract().0, -0.0);
         assert_eq!(F32(100_000_000.13425345345).fract().0, 0.0);
+    }
+
+    #[test]
+    fn large_and_non_finite() {
+        for x in [8_388_609.0, 6_442_450_944.0, -1.211_536_4e12, f32::MAX] {
+            assert_eq!(F32(x).fract().0, 0.0);
+        }
+        assert!(F32::INFINITY.fract().is_nan());
+        assert!(F32::NAN.fract().is_nan());
     }
 }

@@ -1,6 +1,6 @@
 //! Floating point whole number for a single-precision float.
 
-use super::{F32, MANTISSA_MASK};
+use super::{F32, MANTISSA_BITS, MANTISSA_MASK};
 
 impl F32 {
     /// Returns the integer part of a number.
@@ -13,19 +13,13 @@ impl F32 {
             return F32::ZERO.copysign(self);
         }
 
-        let exponent_clamped = i32::max(exponent, 0) as u32;
-
-        // find the part of the fraction that would be left over
-        let fractional_part = x_bits.overflowing_shl(exponent_clamped).0 & MANTISSA_MASK;
-
-        // if there isn't a fraction we can just return the whole thing.
-        if fractional_part == 0_u32 {
+        // no fraction bits are left at 2^23 and above. This also returns
+        // infinities and NaNs unchanged.
+        if exponent >= MANTISSA_BITS as i32 {
             return self;
         }
 
-        let fractional_mask = fractional_part.overflowing_shr(exponent_clamped).0;
-
-        Self::from_bits(x_bits & !fractional_mask)
+        Self::from_bits(x_bits & !(MANTISSA_MASK >> exponent))
     }
 }
 
@@ -44,5 +38,16 @@ mod tests {
 
         assert_eq!(F32(-100_000_000.13425345345).trunc(), F32(-100_000_000.0));
         assert_eq!(F32(100_000_000.13425345345).trunc(), F32(100_000_000.0));
+    }
+
+    #[test]
+    fn large_and_non_finite() {
+        // the lowest exponents at which the old shift amount wrapped around
+        for x in [8_388_609.0, 6_442_450_944.0, -1.211_536_4e12, f32::MAX] {
+            assert_eq!(F32(x).trunc(), F32(x));
+        }
+        assert_eq!(F32::INFINITY.trunc(), F32::INFINITY);
+        assert_eq!(F32::NEG_INFINITY.trunc(), F32::NEG_INFINITY);
+        assert!(F32::NAN.trunc().is_nan());
     }
 }
