@@ -252,4 +252,13 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn negative_base_classifies_the_exponent() {
+        // these fractions have no mantissa bits set, like an integer
+        assert!(F32(-4.0).powf(F32(0.5)).is_nan());
+        assert!(F32(-4.0).powf(F32(-0.25)).is_nan());
+        // every value this large is an even integer
+        assert_eq!(F32(-1.0).powf(F32(6_442_450_944.0)), F32(1.0));
+    }
 }

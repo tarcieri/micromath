@@ -211,18 +211,19 @@ impl F32 {
     /// Is this floating point value equivalent to an integer?
     pub(crate) fn is_integer(&self) -> bool {
         let exponent = self.extract_exponent_value();
-        let self_bits = self.to_bits();
 
-        // if exponent is negative we shouldn't remove anything, this stops an opposite shift.
-        let exponent_clamped = i32::max(exponent, 0) as u32;
+        // below one in magnitude, only zero is an integer
+        if exponent < 0 {
+            return self.without_sign() == Self::ZERO;
+        }
 
-        // find the part of the fraction that would be left over
-        let fractional_part = (self_bits).overflowing_shl(exponent_clamped).0 & MANTISSA_MASK;
+        // no fraction bits are left at 2^23 and above
+        if exponent >= MANTISSA_BITS as i32 {
+            return true;
+        }
 
         // if fractional part contains anything, we know it *isn't* an integer.
-        // if zero there will be nothing in the fractional part
-        // if it is whole, there will be nothing in the fractional part
-        fractional_part == 0
+        self.to_bits() & (MANTISSA_MASK >> exponent) == 0
     }
 
     /// Is this floating point value even?
