@@ -1,3 +1,5 @@
+use core::borrow::Borrow;
+
 /// Arithmetic mean
 pub trait Mean {
     /// Result type
@@ -9,7 +11,8 @@ pub trait Mean {
 
 impl<I> Mean for I
 where
-    I: Iterator<Item = f32>,
+    I: Iterator,
+    I::Item: Borrow<f32>,
 {
     type Result = f32;
 
@@ -19,7 +22,7 @@ where
 
         for item in self {
             num_items += 1;
-            sum += item;
+            sum += *item.borrow();
         }
 
         sum / (num_items as f32)
@@ -29,6 +32,12 @@ where
 #[cfg(test)]
 mod tests {
     use super::Mean;
+
+    #[test]
+    fn mean_of_references() {
+        let values = [1.0_f32, 3.0, 5.0];
+        assert_eq!(values.iter().mean(), 3.0);
+    }
 
     #[test]
     fn mean_test() {
